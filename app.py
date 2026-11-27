@@ -17,7 +17,7 @@ from visualizer.assembler import assemble, parse_memory
 from visualizer.player import build_html, watched_addresses
 from visualizer.trace import run_trace
 
-st.set_page_config(page_title="Dual-Core Datapath Lab", layout="wide")
+st.set_page_config(page_title="Dual-Core Datapath Lab", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown("""
 <style>
@@ -67,6 +67,9 @@ code, pre, textarea { font-family: "Cascadia Code", Consolas, monospace !importa
   .hdr h1 { font-size: 21px; }
   [data-testid="stTabs"] [role="tablist"] { overflow-x: auto; flex-wrap: nowrap; }
 }
+/* Fit the live player into the remaining viewport; other tabs remain unchanged. */
+.block-container { padding: 3.1rem 1rem .5rem; }
+iframe[title="st.iframe"] { height: max(420px, calc(100dvh - 175px)) !important; display:block; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -165,9 +168,11 @@ if "src0" not in st.session_state:
     st.session_state.pending_load = True
     st.session_state.load_error = ""
 
+st.selectbox("Demonstration", MODES, key="mode", on_change=_on_mode_change,
+             help="Open the sidebar for program and memory editing.")
+
 with st.sidebar:
     st.markdown("### Simulator setup")
-    st.radio("Program preset", MODES, key="mode", on_change=_on_mode_change)
     if st.session_state.mode == "Expression":
         with st.expander("Expression inputs", expanded=True):
             st.text_input("Core 0 expression", value="3 + 4", key="expr0", on_change=_on_expr_change)
@@ -178,7 +183,7 @@ with st.sidebar:
     if current is not None:
         st.caption(current.blurb)
 
-    with st.expander("Core programs", expanded=True):
+    with st.expander("Core programs", expanded=False):
         st.markdown('<div style="font-weight:700;color:#285A9F;margin:2px 0 5px">CORE 0</div>',
                     unsafe_allow_html=True)
         st.text_area("Core 0 program", key="src0", height=165, label_visibility="collapsed")
@@ -206,11 +211,6 @@ if st.session_state.pop("pending_load", False):
 # ---------------------------------------------------------------------------
 # Main area — organized into focused tabs
 # ---------------------------------------------------------------------------
-st.markdown("""
-<div class="hdr"><h1>Dual-Core Datapath Lab</h1>
-<p>Two single-cycle cores with private program counters and registers, sharing one 256×8 data memory.
-Explore the live execution, machine code, control signals, execution history, and memory in separate tabs.</p></div>
-""", unsafe_allow_html=True)
 
 run = st.session_state.get("run")
 if st.session_state.get("load_error"):
@@ -239,21 +239,11 @@ tab_sim, tab_programs, tab_signals, tab_history, tab_memory, tab_reference = st.
 ])
 
 with tab_sim:
-    st.markdown('<div class="section-head"><strong>Processor execution</strong><span>Playback controls, datapath and live state</span></div>',
-                unsafe_allow_html=True)
     if trace["ticks"]:
-        components.html(build_html(trace, sources, memory), height=1800, scrolling=False)
+        components.html(build_html(trace, sources, memory), height=650, scrolling=False)
     else:
         st.info("Nothing ran (both cores start halted?).")
 
-    st.markdown('<div class="section-head"><strong>Run summary</strong><span>Final state of this simulation</span></div>',
-                unsafe_allow_html=True)
-    a, b, c, d = st.columns(4)
-    a.metric("Clock ticks", len(trace["ticks"]))
-    b.metric("Core 0", "HALTED" if final["halted"][0] else f"PC {final['pcs'][0]}")
-    c.metric("Core 1", "HALTED" if final["halted"][1] else f"PC {final['pcs'][1]}")
-    d.metric("Instructions executed",
-             sum(1 for t in trace["ticks"] for w in t["wires"] if not w["halted_before"]))
 
 with tab_programs:
     st.markdown('<div class="section-head"><strong>Program source</strong><span>Assembly submitted to each core</span></div>', unsafe_allow_html=True)
@@ -323,6 +313,13 @@ with tab_memory:
         st.info("These programs never accessed shared memory.")
 
 with tab_reference:
+    st.markdown("### Run summary (final state)")
+    a, b, c, d = st.columns(4)
+    a.metric("Clock ticks", len(trace["ticks"]))
+    b.metric("Core 0", "HALTED" if final["halted"][0] else f"PC {final['pcs'][0]}")
+    c.metric("Core 1", "HALTED" if final["halted"][1] else f"PC {final['pcs'][1]}")
+    d.metric("Instructions executed", sum(1 for t in trace["ticks"] for w in t["wires"] if not w["halted_before"]))
+
     st.markdown('<div class="section-head"><strong>Verification</strong><span>Built-in scenario checks</span></div>', unsafe_allow_html=True)
     if run["checks"]:
         for text, ok in run["checks"]:

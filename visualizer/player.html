@@ -223,6 +223,35 @@ svg { width:100%; height:auto; display:block; }
   .diagram-toolbar { align-items:flex-start; flex-direction:column; }
   .pos { text-align:left; min-width:100%; }
 }
+/* Architecture-first: the original connected SVG is the canvas. */
+html,body { height:100%; overflow:hidden; }
+#app { height:100dvh; display:flex; flex-direction:column; gap:6px; padding:4px; }
+.bar { order:5; position:static; flex:0 0 auto; padding:6px; }
+.bar button,.bar select { height:32px; }
+.stages { flex:0 0 auto; justify-content:center; }
+.stages span { padding:4px 8px; }
+.stagetitle { display:none; }
+.explrow { order:3; flex:0 0 auto; grid-template-columns:1fr 1fr; }
+.explain { min-height:0; padding:5px 9px; font-size:11px; max-height:62px; overflow:auto; }
+.grid { flex:1 1 0; min-height:0; display:flex; position:relative; }
+.diagram-card { display:flex; flex-direction:column; flex:1; min-height:0; padding:5px; }
+.diagram-toolbar { flex:0 0 auto; margin:0; padding:3px 5px 5px; }
+.diagram-viewport { flex:1; min-height:0; overflow:auto; display:block; }
+.diagram-stage { min-width:0; margin:0 auto; }
+.diagram-stage svg { display:block; width:100%; height:auto; }
+.side { display:none; position:absolute; right:8px; top:42px; width:min(440px,90%); max-height:calc(100% - 48px); overflow:auto; z-index:6; background:var(--card); border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 24px #17263a33; padding:8px; }
+.side.open { display:block; }
+.side .card { display:none; box-shadow:none; }
+.side .card.selected { display:block; }
+.detail-nav { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px; }
+.detail-nav button { border:1px solid var(--line); background:white; border-radius:4px; padding:6px; cursor:pointer; color:var(--ink); }
+.detail-nav button[aria-pressed="true"] { background:var(--c0); color:white; }
+.detail-nav #closeDetails { margin-left:auto; }
+.term,.prog { max-height:240px; }
+#fullScreen { white-space:nowrap; }
+#blockInfo { font-size:11px; line-height:1.5; }
+[id*="-b-"] { cursor:pointer; }
+@media(max-width:700px) { .diagram-toolbar { flex-direction:row; align-items:center; } .pos { min-width:0; } .bar input[type=range] { min-width:80px; } }
 </style>
 </head>
 <body>
@@ -263,6 +292,8 @@ svg { width:100%; height:auto; display:block; }
           <span>Core 0 and Core 1 with shared data memory</span>
         </div>
         <div class="zoom-controls">
+          <button id="detailsToggle" type="button" aria-expanded="false">Details</button>
+          <button id="fullScreen" type="button" title="Expand the canvas">⛶ Full screen</button>
           <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
           <button id="zoomReset" type="button">Fit</button>
           <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
@@ -274,19 +305,27 @@ svg { width:100%; height:auto; display:block; }
       </div>
     </div>
 
-    <div class="side">
-      <div class="card">
+    <div class="side" id="detailsPanel" aria-label="Live details">
+      <div class="detail-nav">
+        <button data-panel="registers">Registers</button>
+        <button data-panel="programs">Programs</button>
+        <button data-panel="history">History</button>
+        <button data-panel="block">Component</button>
+        <button id="closeDetails" aria-label="Close details">×</button>
+      </div>
+      <div class="card" data-detail="block"><h4>Component inspector</h4><div id="blockInfo">Select a datapath component.</div></div>
+      <div class="card selected" data-detail="registers">
         <h4>Private registers (8 × 8-bit)</h4>
         <div class="regs" id="regs"></div>
       </div>
-      <div class="card">
+      <div class="card" data-detail="programs">
         <h4>Instruction memory (current PC highlighted)</h4>
         <div class="progs">
           <div class="prog" id="prog0"></div>
           <div class="prog" id="prog1"></div>
         </div>
       </div>
-      <div class="card">
+      <div class="card" data-detail="history">
         <h4>Execution log (select a tick to jump to it)</h4>
         <div class="term" id="term"></div>
       </div>
@@ -306,20 +345,57 @@ let diagramZoom = 1;
 
 function setDiagramZoom(value) {
   diagramZoom = Math.max(.75,Math.min(1.8,value));
-  $("diagramStage").style.width = `${diagramZoom*100}%`;
+  const viewport = $("diagramViewport");
+  const svg = $("dp");
+  if (!svg || !viewport.clientHeight) return;
+  const vb = svg.viewBox.baseVal;
+  const fitWidth = Math.min(viewport.clientWidth, viewport.clientHeight * vb.width / vb.height);
+  $("diagramStage").style.width = `${fitWidth * diagramZoom}px`;
   $("zoomLabel").textContent = `${Math.round(diagramZoom*100)}%`;
 }
 $("zoomOut").onclick = () => setDiagramZoom(diagramZoom-.1);
 $("zoomIn").onclick = () => setDiagramZoom(diagramZoom+.1);
 $("zoomReset").onclick = () => setDiagramZoom(1);
 
+let selectedBlock = null;
+const blockNames = {pc:"Program counter",add:"PC + 1",im:"Instruction memory",cu:"Control unit",rf:"Register file",imm:"Immediate",alusrc:"ALU source mux",alu:"ALU",badd:"Branch target adder",pcsrc:"PC source mux",jmux:"Jump mux",memtoreg:"Write-back mux"};
+function showDetails(panel) {
+  $("detailsPanel").classList.add("open");
+  $("detailsToggle").setAttribute("aria-expanded","true");
+  document.querySelectorAll("[data-detail]").forEach(el=>el.classList.toggle("selected",el.dataset.detail===panel));
+  document.querySelectorAll("[data-panel]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.panel===panel)));
+  if(T && panel==="block") updateBlock();
+  if(T && panel==="programs") renderProgs(DATA.ticks[tickOf(step)],stageOf(step));
+}
+function closeDetails(){ $("detailsPanel").classList.remove("open"); $("detailsToggle").setAttribute("aria-expanded","false"); }
+$("detailsToggle").onclick=()=>$("detailsPanel").classList.contains("open")?closeDetails():showDetails("registers");
+$("closeDetails").onclick=closeDetails;
+document.querySelectorAll("[data-panel]").forEach(el=>el.onclick=()=>showDetails(el.dataset.panel));
+$("fullScreen").onclick=async()=>{
+  try { if(document.fullscreenElement) await document.exitFullscreen(); else await $("app").requestFullscreen(); }
+  catch(e){ alert("Full screen is restricted in this browser frame. Use F11 and collapse the Streamlit sidebar."); }
+};
+new ResizeObserver(()=>setDiagramZoom(diagramZoom)).observe($("diagramViewport"));
+document.addEventListener("fullscreenchange",()=>{ $("fullScreen").textContent=document.fullscreenElement?"Exit full screen":"⛶ Full screen"; setDiagramZoom(diagramZoom); });
+function updateBlock(){
+  if(!selectedBlock || !T)return;
+  const [c,b]=selectedBlock;
+  const core=DATA.ticks[tickOf(step)].cores[c], info=core.info, st=stageOf(step);
+  const active=Array.from({length:st+1},(_,i)=>info.blocks?.[i]||[]).some(items=>items.includes(b));
+  const value=$(`c${c}-v-${b}`)?.textContent;
+  $("blockInfo").innerHTML=`<b>Core ${c} · ${esc(blockNames[b]||b)}</b><p>${info.halted?"Core halted":active?"Active in this stage or earlier":"Not active yet in this tick"}</p>${value?`<p>Displayed value: ${esc(value)}</p>`:""}<p>${esc(core.asm||"")}</p><p>${esc(core.stages[st]||"")}</p>`;
+}
+document.querySelectorAll("[id*='-b-']").forEach(el=>{
+  const match=el.id.match(/^c([01])-b-(.+)$/); if(!match)return;
+  el.addEventListener("click",()=>{selectedBlock=[+match[1],match[2]];showDetails("block");});
+});
+
 document.querySelectorAll(".core").forEach((g,i) =>
   g.style.setProperty("--mk",`url(#arr-c${i})`)
 );
 
 if (!T) {
-  document.querySelector(".grid").innerHTML =
-    '<div class="card empty">No ticks to show.</div>';
+  $("stageTitle").textContent="No ticks to show.";
 }
 
 $("stages").innerHTML = STAGES.map((s,i) =>
@@ -390,6 +466,7 @@ function render(animate) {
   renderRegs(tick,st);
   renderProgs(tick,st);
   renderTerm(t);
+  updateBlock();
 }
 
 function renderCore(c,core,st,animate) {
@@ -685,7 +762,8 @@ $("scrub").oninput=e=>{
 };
 
 document.addEventListener("keydown",e=>{
-  if(e.target.tagName==="SELECT")return;
+  if(["SELECT","INPUT","BUTTON","TEXTAREA"].includes(e.target.tagName))return;
+  if(e.key==="Escape"){closeDetails();return;}
 
   if(e.key==="ArrowRight") {
     pause();next(true);e.preventDefault();
@@ -702,6 +780,7 @@ document.addEventListener("keydown",e=>{
 
 step=Math.max(0,Math.min(total-1,restore()));
 render(step===0);
+setDiagramZoom(1);
 </script>
 </body>
 </html>
